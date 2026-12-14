@@ -465,6 +465,44 @@
       display: block;
     }
 
+    /* Albums: one row that expands (tap/click/keyboard) to list its songs */
+    .cv-table tr.cv-album { cursor: pointer; }
+    .cv-album-toggle {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 10px;
+      background: none;
+      border: 0;
+      padding: 0;
+      font: inherit;
+      color: inherit;
+      text-align: left;
+      cursor: pointer;
+    }
+    .cv-album-toggle:focus-visible { outline: 1px solid var(--accent); outline-offset: 3px; }
+    .cv-album-count {
+      font-family: var(--font-m);
+      font-size: 0.58rem;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+    .cv-album-count::after {
+      content: '';
+      display: inline-block;
+      width: 5px;
+      height: 5px;
+      margin-left: 7px;
+      border-right: 1px solid currentColor;
+      border-bottom: 1px solid currentColor;
+      transform: translateY(-2px) rotate(45deg);
+      transition: transform 0.2s;
+    }
+    .cv-album[aria-expanded="true"] .cv-album-count::after { transform: translateY(0) rotate(-135deg); }
+    .cv-table tr.cv-song td { padding-top: 6px; padding-bottom: 6px; font-size: 0.8rem; }
+    .cv-table tr.cv-song td.td-project { color: var(--text-muted); padding-left: 16px; }
+
     /* Inline year shown only on mobile */
     .td-year-inline {
       display: none;
@@ -710,18 +748,28 @@
       2. Format: Comma-separated values (.csv) → Publish
       3. Paste the URL below
 
-    YOUR SHEET COLUMNS (must match exactly, row 1):
-      Year | Record Name | Artist Name | Credit 1 | Credit 2 | Credit 3 | Credit 4 | Link | Featured
+    YOUR SHEET COLUMNS (header names must match; order doesn't matter):
+      Year | Record Name | Album | Artist Name | Credit 1 | Credit 2 | Credit 3 | Credit 4 | Link | Featured | Feature Album
+      - One row per song. Record Name is the song (or a release credited as a whole).
+      - Album: blank = shown on its own (single, or a release credited as a whole).
+        Filled = grouped with the other rows of that album into one expandable entry.
+        Matching ignores case and a trailing " - EP" / " - Single". The album sits where
+        its first row is; its year is the latest song year, its roles are all songs' roles.
+        An album with only one credited song shows as a plain song row.
       - Credit 2–4 are optional; blank cells are ignored and the rest are joined with ", "
-      - Link: album.link URL e.g. https://album.link/i/1195230194  (optional)
-      - Featured: checkbox column (outputs TRUE/FALSE)
+      - Link: album.link / Apple Music URL (optional; album-track links give album artwork)
+      - Featured: checkbox (TRUE/FALSE). Features this row: a single/release, or one song
+        from an album (its own card, with the album's artwork and "from <Album>").
+      - Feature Album: checkbox. Ticked on any one song of an album, it features the whole
+        album as one card. Ignored on rows without an Album. Both can be used together.
     ================================================ */
     const CONFIG = {
       SHEET_URL: 'https://docs.google.com/spreadsheets/d/e/2PACX-1vREEfOlYzrjyA9nDfdGhEM_e6XK5qkVGHkWJHLxH7r-X7XegFweDWnPXlG9T3QovRAtFr4S5wKhEvf3/pub?gid=0&single=true&output=csv',
 
       SAMPLE_DATA: [
-        { year:'2017', project:'Emperor of Sand', artist:'Mastodon',       role:'Second Engineer',                    featured:false, link:'https://album.link/i/1195230194' },
-        { year:'2021', project:'DRONES',          artist:'Terrace Martin', role:'Mixing Engineer, Recording Engineer', featured:true,  link:'https://album.link/i/1591882132' },
+        { year:'2021', project:'Leave Us Be',     album:'DRONES', artist:'Terrace Martin', roles:['Recording Engineer'], featured:false, featureAlbum:true,  link:'https://music.apple.com/us/album/leave-us-be/1591882132?i=1591882137' },
+        { year:'2021', project:'Tapped',          album:'DRONES', artist:'Terrace Martin', roles:['Mixing Engineer'],    featured:false, link:'https://music.apple.com/us/album/tapped-feat-channel-tres-celeste/1591882132?i=1591882140' },
+        { year:'2017', project:'Emperor of Sand', album:'',       artist:'Mastodon',       roles:['Second Engineer'],    featured:false, link:'https://album.link/i/1195230194' },
       ]
     };
 
@@ -771,14 +819,54 @@
       } else {
         rows = CONFIG.SAMPLE_DATA;
       }
-      const featured = rows.filter(r => r.featured === true || String(r.featured).toUpperCase() === 'TRUE');
+      const entries  = groupCredits(rows);
+      // Selected: featured albums/rows, plus songs featured on their own (right after their album).
+      const featured = entries.flatMap(e => e.songs
+        ? [...(e.featured ? [e] : []),
+           ...e.songs.filter(s => s.featured).map(s => ({ ...s, songs: null, from: e.project }))]
+        : (e.featured ? [e] : []));
 
       // Load the pre-built artwork map, then render against it.
       const artMap = await fetchArtworkMap();
       renderFeatured(featured, artMap);
-      renderFullCV(rows, artMap);
+      renderFullCV(entries, artMap);
       document.getElementById('credits-count').textContent =
-        `${rows.length} credit${rows.length !== 1 ? 's' : ''}`;
+        `${entries.length} credit${entries.length !== 1 ? 's' : ''}`;
+    }
+
+    /* Album names match ignoring case, spacing and a trailing " - EP" / " - Single". */
+    function albumKey(name) {
+      return name.toLowerCase().replace(/\s+-\s+(ep|single)$/, '').replace(/\s+/g, ' ').trim();
+    }
+
+    /* Turns song rows into display entries, keeping sheet order. Rows without an Album stay
+       as they are. Rows sharing an Album become one entry at the position of its first row,
+       with the songs in sheet order; an album with a single credited song stays a plain row. */
+    function groupCredits(rows) {
+      const entries = [];
+      const albums = new Map();
+      for (const r of rows) {
+        if (!r.album) { entries.push({ ...r, songs: null }); continue; }
+        const key = albumKey(r.album);
+        let e = albums.get(key);
+        if (!e) {
+          e = { project: r.album, artist: r.artist, link: r.link, songs: [] };
+          albums.set(key, e);
+          entries.push(e);
+        }
+        e.songs.push(r);
+      }
+      for (const e of albums.values()) {
+        if (e.songs.length === 1) {
+          const s = e.songs[0];
+          Object.assign(e, s, { songs: null, featured: s.featured || s.featureAlbum });
+          continue;
+        }
+        e.year     = String(Math.max(...e.songs.map(s => Number(s.year) || 0)) || '');
+        e.featured = e.songs.some(s => s.featureAlbum);
+        e.roles    = [...new Set(e.songs.flatMap(s => s.roles))];
+      }
+      return entries;
     }
 
     function parseCSV(text) {
@@ -796,22 +884,25 @@
         const raw = {};
         headers.forEach((h,i) => { raw[h] = (vals[i]||'').replace(/^"|"$/g,'').trim(); });
 
-        // Merge Credit 1–4 columns into a single comma-separated role string
-        const role = ['credit 1','credit 2','credit 3','credit 4']
+        // Credit 1–4 columns; blanks dropped (displayed joined with ", ")
+        const roles = ['credit 1','credit 2','credit 3','credit 4']
           .map(k => raw[k] || '')
-          .filter(Boolean)
-          .join(', ');
+          .filter(Boolean);
 
         return {
           year:     raw['year']        || '',
           project:  raw['record name'] || '',
+          album:    raw['album']       || '',
           artist:   raw['artist name'] || '',
-          role,
+          roles,
           link:     raw['link']        || '',
-          featured: raw['featured'] === 'TRUE' || raw['featured'] === 'true' || raw['featured'] === '1',
+          featured:     isTrue(raw['featured']),
+          featureAlbum: isTrue(raw['feature album']),
         };
       }).filter(r => r.project); // skip empty rows
     }
+
+    function isTrue(v) { return ['true', '1'].includes(String(v || '').toLowerCase()); }
 
     function esc(s) {
       return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -865,25 +956,27 @@
         const artHtml = art
           ? `<img class="credit-card-art" src="${esc(art)}" alt="${esc(c.project)} artwork" loading="lazy">`
           : (id ? '<div class="credit-card-art-placeholder"></div>' : '');
+        const songs = c.songs ? ` · ${c.songs.length} songs` : (c.from ? ` · from ${esc(c.from)}` : '');
         return `
         <div class="credit-card" id="card-${i}">
           ${artHtml}
-          <div class="credit-card-year">${esc(c.year)}</div>
+          <div class="credit-card-year">${esc(c.year)}${songs}</div>
           <div class="credit-card-project">${esc(c.project)}</div>
           <div class="credit-card-artist">${esc(c.artist)}</div>
-          <span class="credit-card-role">${esc(c.role)}</span>
+          <span class="credit-card-role">${esc(c.roles.join(', '))}</span>
         </div>`;
       }).join('');
     }
 
-    function renderFullCV(rows, artMap) {
-      document.getElementById('cv-tbody').innerHTML = rows.map((c, i) => {
+    function renderFullCV(entries, artMap) {
+      document.getElementById('cv-tbody').innerHTML = entries.map((c, i) => {
         const id  = itunesIdFromLink(c.link);
         const art = id ? artMap.get(id) : null;
         const thumbHtml = art
           ? `<img class="cv-thumb" src="${esc(art)}" alt="${esc(c.project)}" loading="lazy">`
           : '<div class="cv-thumb-placeholder"></div>';
-        return `
+
+        if (!c.songs) return `
         <tr>
           <td class="td-thumb">${thumbHtml}</td>
           <td class="td-year">${esc(c.year)}</td>
@@ -892,8 +985,33 @@
             ${esc(c.project)}
           </td>
           <td>${esc(c.artist)}</td>
-          <td>${esc(c.role)}</td>
+          <td>${esc(c.roles.join(', '))}</td>
         </tr>`;
+
+        // Album: the row toggles its song rows. The button gives keyboard + screen-reader
+        // access; clicks anywhere on the row (incl. taps on phones) are handled on the tbody.
+        const songRows = c.songs.map(s => `
+        <tr class="cv-song" data-album="${i}" hidden>
+          <td class="td-thumb"></td>
+          <td class="td-year"></td>
+          <td class="td-project">${esc(s.project)}</td>
+          <td>${s.artist !== c.artist ? esc(s.artist) : ''}</td>
+          <td>${esc(s.roles.join(', '))}</td>
+        </tr>`).join('');
+        return `
+        <tr class="cv-album" aria-expanded="false">
+          <td class="td-thumb">${thumbHtml}</td>
+          <td class="td-year">${esc(c.year)}</td>
+          <td class="td-project">
+            <div class="td-year-inline">${esc(c.year)}</div>
+            <button type="button" class="cv-album-toggle" aria-expanded="false" data-album="${i}">
+              <span>${esc(c.project)}</span>
+              <span class="cv-album-count">${c.songs.length} songs</span>
+            </button>
+          </td>
+          <td>${esc(c.artist)}</td>
+          <td>${esc(c.roles.join(', '))}</td>
+        </tr>${songRows}`;
       }).join('');
       document.getElementById('cv-loading').style.display = 'none';
       document.getElementById('cv-table').style.display   = 'table';
@@ -902,8 +1020,20 @@
       requestAnimationFrame(() => requestAnimationFrame(equalizeRowHeights));
     }
 
+    document.getElementById('cv-tbody').addEventListener('click', e => {
+      const row = e.target.closest('tr.cv-album');
+      if (!row) return;
+      const btn  = row.querySelector('.cv-album-toggle');
+      const open = btn.getAttribute('aria-expanded') !== 'true';
+      btn.setAttribute('aria-expanded', open);
+      row.setAttribute('aria-expanded', open);
+      document.querySelectorAll(`#cv-tbody tr.cv-song[data-album="${btn.dataset.album}"]`)
+        .forEach(r => { r.hidden = !open; });
+    });
+
     function equalizeRowHeights() {
-      const rows = document.querySelectorAll('#cv-tbody tr');
+      // Song rows inside albums keep their natural (shorter) height.
+      const rows = document.querySelectorAll('#cv-tbody tr:not(.cv-song)');
       if (!rows.length) return;
       rows.forEach(r => r.style.height = ''); // reset first so we measure natural heights
       let max = 0;
