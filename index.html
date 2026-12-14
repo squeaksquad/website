@@ -500,6 +500,12 @@
       transition: transform 0.2s;
     }
     .cv-album[aria-expanded="true"] .cv-album-count::after { transform: translateY(0) rotate(-135deg); }
+    /* Title links to the song/release on Apple Music */
+    .credit-link { color: inherit; text-decoration: none; }
+    .credit-link:hover, .credit-link:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
+    .credit-link-arrow { margin-left: 5px; font-size: 0.75em; color: var(--accent); }
+    .cv-album-link { color: var(--accent); text-decoration: none; padding: 8px 10px; font-size: 0.8rem; }
+    .cv-album-link:hover { opacity: 0.7; }
     .cv-table tr.cv-song td { padding-top: 6px; padding-bottom: 6px; font-size: 0.8rem; }
     .cv-table tr.cv-song td.td-project { color: var(--text-muted); padding-left: 16px; }
 
@@ -850,7 +856,7 @@
         const key = albumKey(r.album);
         let e = albums.get(key);
         if (!e) {
-          e = { project: r.album, artist: r.artist, link: r.link, songs: [] };
+          e = { project: r.album, artist: r.artist, link: r.link, url: albumUrl(r.link), songs: [] };
           albums.set(key, e);
           entries.push(e);
         }
@@ -900,6 +906,18 @@
           featureAlbum: isTrue(raw['feature album']),
         };
       }).filter(r => r.project); // skip empty rows
+    }
+
+    /* Album page from a song link: Apple Music track links are .../album/<id>?i=<track>. */
+    function albumUrl(link) {
+      return /music\.apple\.com/.test(link) ? link.replace(/\?i=\d+.*$/, '') : link;
+    }
+
+    /* Title that opens the song/release in a new tab (plain text when there is no link). */
+    function titleLink(text, url) {
+      if (!/^https?:\/\//.test(url || '')) return esc(text);
+      return `<a class="credit-link" href="${esc(url)}" target="_blank" rel="noopener">${esc(text)}` +
+             `<span class="credit-link-arrow" aria-hidden="true">↗</span></a>`;
     }
 
     function isTrue(v) { return ['true', '1'].includes(String(v || '').toLowerCase()); }
@@ -961,7 +979,7 @@
         <div class="credit-card" id="card-${i}">
           ${artHtml}
           <div class="credit-card-year">${esc(c.year)}${songs}</div>
-          <div class="credit-card-project">${esc(c.project)}</div>
+          <div class="credit-card-project">${titleLink(c.project, c.songs ? c.url : c.link)}</div>
           <div class="credit-card-artist">${esc(c.artist)}</div>
           <span class="credit-card-role">${esc(c.roles.join(', '))}</span>
         </div>`;
@@ -982,7 +1000,7 @@
           <td class="td-year">${esc(c.year)}</td>
           <td class="td-project">
             <div class="td-year-inline">${esc(c.year)}</div>
-            ${esc(c.project)}
+            ${titleLink(c.project, c.link)}
           </td>
           <td>${esc(c.artist)}</td>
           <td>${esc(c.roles.join(', '))}</td>
@@ -994,7 +1012,7 @@
         <tr class="cv-song" data-album="${i}" hidden>
           <td class="td-thumb"></td>
           <td class="td-year"></td>
-          <td class="td-project">${esc(s.project)}</td>
+          <td class="td-project">${titleLink(s.project, s.link)}</td>
           <td>${s.artist !== c.artist ? esc(s.artist) : ''}</td>
           <td>${esc(s.roles.join(', '))}</td>
         </tr>`).join('');
@@ -1007,7 +1025,7 @@
             <button type="button" class="cv-album-toggle" aria-expanded="false" data-album="${i}">
               <span>${esc(c.project)}</span>
               <span class="cv-album-count">${c.songs.length} songs</span>
-            </button>
+            </button>${c.url ? `<a class="cv-album-link" href="${esc(c.url)}" target="_blank" rel="noopener" aria-label="Open ${esc(c.project)} on Apple Music">↗</a>` : ''}
           </td>
           <td>${esc(c.artist)}</td>
           <td>${esc(c.roles.join(', '))}</td>
@@ -1021,6 +1039,7 @@
     }
 
     document.getElementById('cv-tbody').addEventListener('click', e => {
+      if (e.target.closest('a')) return; // links open the song/album instead of toggling
       const row = e.target.closest('tr.cv-album');
       if (!row) return;
       const btn  = row.querySelector('.cv-album-toggle');
