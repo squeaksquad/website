@@ -831,7 +831,7 @@
       renderFeatured(featured, artMap);
       renderFullCV(entries, artMap);
       document.getElementById('credits-count').textContent =
-        `${entries.length} credit${entries.length !== 1 ? 's' : ''}`;
+        `${rows.length} song${rows.length !== 1 ? 's' : ''}`; // one sheet row per song
     }
 
     /* Album names match ignoring case, spacing and a trailing " - EP" / " - Single". */
